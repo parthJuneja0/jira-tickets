@@ -55,7 +55,12 @@ With `AUTO_WORK=true` in `.env`, a newly assigned ticket is also queued for Clau
 4. With `OPEN_PR=true`, the branch is pushed and a pull request to the base branch is opened. This
    needs `gh auth login`; without it you get a link to a filled-in pull request page. Branches that
    change `.github/` are not pushed. Nothing is ever merged.
-5. A desktop alert names the branches, with buttons that open the pull requests. Reports are in `~/.local/state/jira-tickets/reports/`.
+5. A desktop alert tells you it is done, and the ticket is added to that day's report.
+
+Daily reports are HTML files such as `2026-01-31-Saturday.html` in `~/Documents/Jira Reports`
+(change it with `REPORTS_DIR`). Each has a Summary tab and a short tab per ticket, with links to the
+ticket and pull requests. Days without work have no file. Longer notes on each ticket, with test
+steps, are in `~/.local/state/jira-tickets/reports/`.
 
 Setup: Linux with `bwrap` (bubblewrap), Claude Code signed in, and `REPOS_DIR` and `BASE_BRANCH`
 set in `.env`. Turn on alerts first (above), then:

@@ -24,7 +24,7 @@ export async function check(jira, clean) {
   const fresh = known ? issues.filter((i) => !known.has(i.key)) : [];
 
   for (const { key, fields } of fresh.slice(0, MAX_ALERTS)) {
-    notify(`New Jira ticket: ${key}`, clean(fields.summary), [{ label: 'Open ticket', url: `${jira.origin}/browse/${key}` }]);
+    notify(`New Jira ticket: ${key}`, clean(fields.summary));
   }
   if (fresh.length > MAX_ALERTS) {
     notify(`${fresh.length - MAX_ALERTS} more new Jira tickets`, 'Run "npm run jira -- list" to see them.');

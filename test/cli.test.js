@@ -45,8 +45,6 @@ before(async () => {
   // Stand-in for notify-send that records alerts instead of showing them.
   writeFileSync(join(dir, 'notify-send'), `#!/bin/sh\necho "$@" >> "${dir}/alerts"\n`);
   chmodSync(join(dir, 'notify-send'), 0o755);
-  writeFileSync(join(dir, 'systemd-run'), `#!/bin/sh\necho "$@" >> "${dir}/alerts"\n`);
-  chmodSync(join(dir, 'systemd-run'), 0o755);
   env = {
     ...process.env, PATH: `${dir}:${process.env.PATH}`, XDG_STATE_HOME: dir, JIRA_BASE_URL: `http://127.0.0.1:${server.address().port}`,
     JIRA_EMAIL: 'test@example.com', JIRA_API_TOKEN: 'fake',

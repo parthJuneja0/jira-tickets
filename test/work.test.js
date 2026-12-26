@@ -15,11 +15,12 @@ const jira = {
   comments: async () => ({ comments: [] }),
 };
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+const daily = () => { const [file, ...more] = readdirSync(join(dir, 'daily')); assert.equal(more.length, 0); return [file, readFileSync(join(dir, 'daily', file), 'utf8')]; };
 const alerts = () => (existsSync(join(dir, 'alerts')) ? readFileSync(join(dir, 'alerts'), 'utf8') : '');
 const script = (file, text) => { writeFileSync(file, text); chmodSync(file, 0o755); };
 
 function fakeClaude(status, commands) {
-  const result = { status, summary: 'Why', branch_slug: 'Fix it; now', commit_message: 'fix it', checks: 'none', how_to_test: 'look', questions: ['Which one?'] };
+  const result = { status, summary: 'Why', brief: 'It was <b>broken</b>', changes: ['Fixed it'], branch_slug: 'Fix it; now', commit_message: 'fix it', checks: 'none', how_to_test: 'look', questions: ['Which one?'] };
   script(process.env.CLAUDE_BIN, `#!/bin/sh\nset -e\n${commands}\ncat <<'X'\n${JSON.stringify({ structured_output: result })}\nX\n`);
 }
 
@@ -49,11 +50,10 @@ before(() => {
   mkdirSync(repos);
   Object.assign(process.env, {
     GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), XDG_STATE_HOME: join(dir, 'state'), CLAUDE_BIN: join(dir, 'claude'),
-    REPOS_DIR: repos, BASE_BRANCH: 'release, main', PATH: `${dir}:${process.env.PATH}`, SECRET_TOKEN: 'leak',
+    REPOS_DIR: repos, REPORTS_DIR: join(dir, 'daily'), BASE_BRANCH: 'release, main', PATH: `${dir}:${process.env.PATH}`, SECRET_TOKEN: 'leak',
   });
   writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\nname = T\nemail = t@example.com\n');
   script(join(dir, 'notify-send'), `#!/bin/sh\necho "$@" >> "${dir}/alerts"\n`);
-  script(join(dir, 'systemd-run'), `#!/bin/sh\necho "$@" >> "${dir}/alerts"\n`);
   makeRepo('app');
   makeRepo('app/shared');
   makeRepo('other');
@@ -79,7 +79,7 @@ test('commits each changed repo to a new branch from the latest base, leaving my
   }
   assert.equal(git(join(repos, 'other'), 'branch', '--list', 'fix/*'), '');
   assert.equal(readFileSync(join(repos, 'app/a.txt'), 'utf8'), 'my unfinished work\n');
-  assert.match(alerts(), /ABC-1 is ready to test app: fix\/ABC-1-fix-it-now/);
+  assert.match(alerts(), /ABC-1 is ready to test app: Local only[\s\S]*Today's report: .*\.html/);
   assert.match(readFileSync(join(state, 'reports/ABC-1.md'), 'utf8'), /git switch fix\/ABC-1-fix-it-now/);
 });
 
@@ -128,7 +128,7 @@ test('OPEN_PR pushes the branch, opens a pull request and links to it', async ()
   await workTicket(jira, 'ABC-6', clean);
   assert.match(remoteBranch('app', 'fix/ABC-6*'), /fix\/ABC-6-fix-it-now/);
   assert.match(readFileSync(join(dir, 'gh-args'), 'utf8'), /--repo\nacme\/app\n--base\nmain\n--head\nfix\/ABC-6-fix-it-now\n/);
-  assert.match(alerts(), / https:\/\/github\.com\/acme\/app\/pull\/7/);
+  assert.match(daily()[1], /href="https:\/\/github\.com\/acme\/app\/pull\/7"[^>]*>PR #7</);
 });
 
 test('without gh signed in, the alert links to a filled-in pull request page', async () => {
@@ -137,7 +137,7 @@ test('without gh signed in, the alert links to a filled-in pull request page', a
   fakeClaude('done', 'echo pr2 > app/a.txt');
   await workTicket(jira, 'ABC-7', clean);
   assert.match(remoteBranch('app', 'fix/ABC-7*'), /ABC-7/);
-  assert.match(alerts(), / https:\/\/github\.com\/acme\/app\/compare\/main\.\.\.fix\/ABC-7-fix-it-now\?expand=1&title=ABC-7/);
+  assert.match(daily()[1], /compare\/main\.\.\.fix\/ABC-7-fix-it-now\?expand=1&#38;title=ABC-7[^>]*>Create PR</);
 });
 
 test('a branch that changes workflows is not pushed', async () => {
@@ -146,4 +146,18 @@ test('a branch that changes workflows is not pushed', async () => {
   await workTicket(jira, 'ABC-8', clean);
   assert.equal(remoteBranch('app', 'fix/ABC-8*'), '');
   assert.match(alerts(), /Not pushed: it changes \.github/);
+});
+
+test('the daily report has one file per day, a tab per ticket, and escapes ticket text', () => {
+  const [file, html] = daily();
+  assert.match(file, /^\d{4}-\d\d-\d\d-[A-Z][a-z]+day\.html$/);
+  for (const key of ['Summary', 'ABC-1', 'ABC-2', 'ABC-4', 'ABC-8']) assert.match(html, new RegExp(`<nav>.*>${key}</a>`));
+  assert.match(html, /Which one\?/);
+  assert.ok(!html.includes('<b>broken'));
+});
+
+test('a successful retry replaces the failed attempt', async () => {
+  fakeClaude('done', 'echo retry > app/a.txt');
+  await workTicket(jira, 'ABC-4', clean);
+  assert.equal(daily()[1].match(/<nav>.*<\/nav>/)[0].split('>ABC-4<').length - 1, 1);
 });

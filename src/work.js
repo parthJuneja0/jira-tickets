@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { homedir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { recordWork } from './daily.js';
 import { git } from './exec.js';
 import { notify } from './notify.js';
 import { publish } from './publish.js';
@@ -23,13 +24,15 @@ const RESULT_SCHEMA = {
   properties: {
     status: { enum: ['done', 'needs_info'] },
     summary: { type: 'string', description: 'Cause and fix, in plain words, for the developer who will test it' },
+    brief: { type: 'string', description: 'One plain sentence, at most 25 words: what was wrong and what you did. For needs_info: why you stopped' },
+    changes: { type: 'array', maxItems: 4, items: { type: 'string' }, description: 'What changed, one short plain phrase each, at most 15 words. Empty for needs_info' },
     branch_slug: { type: 'string', description: '2-6 lowercase words joined by hyphens, without the ticket key' },
     commit_message: { type: 'string', description: 'One line, without the ticket key' },
     checks: { type: 'string', description: 'Exactly which checks you ran and their results, including failures' },
     how_to_test: { type: 'string', description: 'Steps to confirm the fix by hand' },
     questions: { type: 'array', items: { type: 'string' }, description: 'Only when status is needs_info' },
   },
-  required: ['status', 'summary', 'branch_slug', 'commit_message', 'checks', 'how_to_test', 'questions'],
+  required: ['status', 'summary', 'brief', 'changes', 'branch_slug', 'commit_message', 'checks', 'how_to_test', 'questions'],
 };
 
 const prompt = (key, repos) => `Fix the ticket in ticket/ticket.json. Its screenshots, if any, are also in ticket/; look at them.
@@ -227,6 +230,16 @@ async function publishAll(key, url, result, branches) {
   }
 }
 
+// Adds the ticket to today's report. A problem here must not hide the result itself.
+function addToDailyReport(entry, clean) {
+  try {
+    return `Today's report: ${recordWork(JSON.parse(JSON.stringify(entry), (_, v) => (typeof v === 'string' ? clean(v) : v)))}`;
+  } catch (err) {
+    console.error(clean(`Could not write the daily report: ${err.message}`));
+    return 'The daily report could not be written.';
+  }
+}
+
 export async function workTicket(jira, key, clean) {
   const root = process.env.REPOS_DIR && realpathSync(process.env.REPOS_DIR);
   const bases = (process.env.BASE_BRANCH ?? '').split(',').map((b) => b.trim()).filter(Boolean);
@@ -268,12 +281,18 @@ export async function workTicket(jira, key, clean) {
     await publishAll(key, ticketUrl, result, branches);
     writeState(reportFile, clean(report(key, issue, ticketUrl, result, branches)));
 
+    const where = addToDailyReport({
+      key, title: issue.fields.summary, ticketUrl,
+      status: branches.length ? 'done' : 'needs_info',
+      brief: result.brief, changes: branches.length ? result.changes : [], questions: result.questions,
+      branches: branches.map(({ name, branch, url, note }) => ({ repo: name.split(sep).pop(), branch, url, note })),
+    }, clean);
+
     if (branches.length) {
-      notify(`${key} is ready to test`, branches.map((b) => `${b.name}: ${b.branch}. ${b.note}`).join('\n'),
-        branches.filter((b) => b.url).map((b) => ({ label: `PR: ${b.name.split(sep).pop()}`, url: b.url })));
+      notify(`${key} is ready to test`, `${branches.map((b) => `${b.name.split(sep).pop()}: ${b.note}`).join('\n')}\n${where}`);
       for (const b of branches) log(`committed ${b.branch} in ${b.name}`);
     } else {
-      notify(`${key} needs you`, `Claude made no changes. Details: ${reportFile}`, [{ label: 'Open ticket', url: ticketUrl }]);
+      notify(`${key} needs you`, `Claude made no changes. ${where}`);
       log('no changes made');
     }
     log(`report: ${reportFile}`);
@@ -292,7 +311,10 @@ export async function workQueue(jira, clean) {
       await workTicket(jira, key, clean);
     } catch (err) {
       console.error(clean(`${key}: ${err.message}`));
-      notify(`${key} could not be worked on`, clean(err.message).slice(0, 300));
+      const where = addToDailyReport({
+        key, title: '', ticketUrl: `${jira.origin}/browse/${key}`, status: 'failed', brief: err.message.slice(0, 200), branches: [],
+      }, clean);
+      notify(`${key} could not be worked on`, `${clean(err.message).slice(0, 200)}\n${where}`);
     }
     // Removed only now, so a job cut short by a shutdown starts again at next login.
     rmSync(join(queue, key), { force: true });
