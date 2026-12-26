@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Jira for newly assigned tickets every 2 minutes
+
+[Timer]
+OnCalendar=*:0/2
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

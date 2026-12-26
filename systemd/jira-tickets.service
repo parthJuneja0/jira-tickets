@@ -1,0 +1,7 @@
+[Unit]
+Description=Alert about newly assigned Jira tickets
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env node %h/Documents/Github/jira-tickets/src/cli.js check
+TimeoutStartSec=90
