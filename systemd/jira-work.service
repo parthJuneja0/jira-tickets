@@ -1,0 +1,8 @@
+[Unit]
+Description=Have Claude work on queued Jira tickets
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env node %h/Documents/Github/jira-tickets/src/cli.js work --queued
+TimeoutStartSec=infinity
+Nice=10

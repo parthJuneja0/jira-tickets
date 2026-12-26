@@ -83,6 +83,16 @@ export class Jira {
     return this.request('GET', '/user/assignable/search', { query: { issueKey: assertKey(key), query } });
   }
 
+  async download(attachment) {
+    // Built from the id, not the URL in the response, so the token only goes to our Jira.
+    const res = await fetch(new URL(`/rest/api/2/attachment/content/${Number(attachment.id)}`, this.origin), {
+      headers: { Authorization: this.auth },
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) throw new Error(`Could not download ${attachment.filename}: Jira returned ${res.status}.`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   async transitions(key) {
     return (await this.request('GET', `/issue/${assertKey(key)}/transitions`)).transitions;
   }

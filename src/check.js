@@ -1,34 +1,8 @@
 // Finds tickets newly assigned to me since the last check and shows a desktop alert.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { notify } from './notify.js';
+import { loadState, saveState, statePath, writeState } from './state.js';
 
 const MAX_ALERTS = 5;
-
-const stateDir = () => join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'jira-tickets');
-
-function loadState() {
-  try {
-    return JSON.parse(readFileSync(join(stateDir(), 'state.json'), 'utf8'));
-  } catch (err) {
-    if (err.code === 'ENOENT') return {};
-    throw err;
-  }
-}
-
-function saveState(state) {
-  mkdirSync(stateDir(), { recursive: true });
-  const file = join(stateDir(), 'state.json');
-  writeFileSync(`${file}.tmp`, JSON.stringify(state));
-  renameSync(`${file}.tmp`, file);
-}
-
-function notify(title, body) {
-  // Notification bodies accept markup, and ticket text is written by others.
-  const safe = body.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  execFileSync('notify-send', ['--app-name=Jira', '--icon=dialog-information', '--', title, safe], { timeout: 10_000 });
-}
 
 export async function check(jira, clean) {
   const state = loadState();
@@ -50,10 +24,14 @@ export async function check(jira, clean) {
   const fresh = known ? issues.filter((i) => !known.has(i.key)) : [];
 
   for (const { key, fields } of fresh.slice(0, MAX_ALERTS)) {
-    notify(`New Jira ticket: ${key}`, `${clean(fields.summary)}\n${jira.origin}/browse/${key}`);
+    notify(`New Jira ticket: ${key}`, clean(fields.summary), [{ label: 'Open ticket', url: `${jira.origin}/browse/${key}` }]);
   }
   if (fresh.length > MAX_ALERTS) {
     notify(`${fresh.length - MAX_ALERTS} more new Jira tickets`, 'Run "npm run jira -- list" to see them.');
+  }
+  // The worker service watches this folder and starts when a file appears.
+  if (process.env.AUTO_WORK === 'true') {
+    for (const { key } of fresh) writeState(statePath('queue', key), '');
   }
   // Saved last, so a failed alert is retried. Tickets that leave my open list are
   // forgotten, so I am alerted again if one is reassigned to me or reopened.

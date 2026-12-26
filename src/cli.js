@@ -8,12 +8,17 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { check } from './check.js';
 import { Jira, assertKey } from './jira.js';
+import { loadState, saveState } from './state.js';
+import { workQueue, workTicket } from './work.js';
 
 const HELP = `Read (never changes anything)
   list [--all]                 Open tickets assigned to you (--all includes done)
   show <KEY>                   One ticket, with its latest comments
   search "<JQL>" [--limit 50]  Any tickets you can see
   check                        Desktop alert for tickets newly assigned to you
+  mock <KEY>                   Pretend one of your open tickets was just assigned to you
+  work <KEY>                   Have Claude fix a ticket on a new local branch now
+  work --queued                Same, for every ticket waiting in the queue
   Add --json to list, show or search for machine-readable output.
 
 Edit (shows the change, then you type the ticket key to confirm)
@@ -126,6 +131,19 @@ const commands = {
     else print(fresh.length ? `New: ${fresh.map((i) => i.key).join(', ')}` : `Nothing new (${total} open).`);
   },
 
+  async mock(jira, [rawKey]) {
+    const key = assertKey(rawKey);
+    const state = loadState();
+    if (!state.known?.includes(key)) throw new Error(`${key} is not one of your remembered open tickets.`);
+    saveState({ ...state, known: state.known.filter((k) => k !== key) });
+    await commands.check(jira);
+  },
+
+  async work(jira, [rawKey], opts) {
+    if (opts.queued) await workQueue(jira, clean);
+    else await workTicket(jira, assertKey(rawKey), clean);
+  },
+
   async assign(jira, [rawKey, ...who]) {
     const key = assertKey(rawKey);
     const query = who.join(' ');
@@ -186,6 +204,7 @@ try {
     options: {
       all: { type: 'boolean' },
       json: { type: 'boolean' },
+      queued: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       limit: { type: 'string', default: '50' },
     },

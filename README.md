@@ -43,6 +43,39 @@ remembers your current tickets. It only reads from Jira.
 
 The service file contains the path to this folder; update it if you move the project.
 
+## Automatic fixes
+
+With `AUTO_WORK=true` in `.env`, a newly assigned ticket is also queued for Claude:
+
+1. The latest base branch of every repository in `REPOS_DIR` is checked out in a separate
+   worktree. Your own checkouts, uncommitted work and stashes are not touched.
+2. Claude reads the ticket and its screenshots, picks the repositories, and makes the fix.
+3. Each changed repository gets a commit on a new local branch, `fix/<KEY>-<words>`. Jira is
+   not changed. If the ticket is unclear, you get questions instead.
+4. With `OPEN_PR=true`, the branch is pushed and a pull request to the base branch is opened. This
+   needs `gh auth login`; without it you get a link to a filled-in pull request page. Branches that
+   change `.github/` are not pushed. Nothing is ever merged.
+5. A desktop alert names the branches, with buttons that open the pull requests. Reports are in `~/.local/state/jira-tickets/reports/`.
+
+Setup: Linux with `bwrap` (bubblewrap), Claude Code signed in, and `REPOS_DIR` and `BASE_BRANCH`
+set in `.env`. Turn on alerts first (above), then:
+
+    # on
+    systemctl --user link "$PWD/systemd/jira-work.service"
+    systemctl --user enable --now "$PWD/systemd/jira-work.path"
+    # off
+    systemctl --user disable --now jira-work.path
+    # progress
+    journalctl --user -u jira-work.service -f
+
+Try it without waiting for a ticket: `npm run jira -- mock <KEY>` replays one of your open tickets
+as if it had just been assigned.
+
+Claude runs in a sandbox without your SSH keys, `.env` files or desktop session, and can only write
+to the worktrees. It does have internet access and its own Claude sign-in, so review its changes
+before running or merging them. Commit hooks are skipped, because they would run its code outside
+the sandbox.
+
 ## Test
 
 `npm test` uses a fake local Jira and needs the Linux `script` command.

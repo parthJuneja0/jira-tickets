@@ -1,0 +1,9 @@
+[Unit]
+Description=Start work when a Jira ticket is queued
+
+[Path]
+DirectoryNotEmpty=%h/.local/state/jira-tickets/queue
+MakeDirectory=true
+
+[Install]
+WantedBy=default.target
