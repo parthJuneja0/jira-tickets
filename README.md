@@ -81,6 +81,18 @@ to the worktrees. It does have internet access and its own Claude sign-in, so re
 before running or merging them. Commit hooks are skipped, because they would run its code outside
 the sandbox.
 
+## On/off switch
+
+`./switch.sh on`, `./switch.sh off` and `./switch.sh status` control alerts and automatic fixes
+together. The choice survives a restart. Turning it off stops a ticket in progress; that ticket
+starts again when you turn it back on, along with any assigned in the meantime.
+
+On GNOME 42 the same switch can sit in the system menu (the one with Wi-Fi and Power Off):
+
+    ln -s "$PWD/gnome-extension" ~/.local/share/gnome-shell/extensions/jira-tickets@local
+
+Log out and in, then run `gnome-extensions enable jira-tickets@local`.
+
 ## Test
 
 `npm test` uses a fake local Jira and needs the Linux `script` command.

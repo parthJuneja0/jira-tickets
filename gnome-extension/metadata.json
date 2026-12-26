@@ -1,0 +1,7 @@
+{
+  "uuid": "jira-tickets@local",
+  "name": "Jira autopilot switch",
+  "description": "Turns jira-tickets on or off from the system menu",
+  "shell-version": ["42"],
+  "version": 1
+}

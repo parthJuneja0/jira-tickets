@@ -1,6 +1,6 @@
 // Real git repos and the real sandbox, with a fake Jira and a fake Claude.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,4 +160,23 @@ test('a successful retry replaces the failed attempt', async () => {
   fakeClaude('done', 'echo retry > app/a.txt');
   await workTicket(jira, 'ABC-4', clean);
   assert.equal(daily()[1].match(/<nav>.*<\/nav>/)[0].split('>ABC-4<').length - 1, 1);
+});
+
+test('a job stopped halfway stays queued and is finished next time', async () => {
+  writeFileSync(join(state, 'queue', 'ABC-9'), '');
+  fakeClaude('done', 'echo started > app/started; sleep 30');
+  const code = `import { workQueue } from ${JSON.stringify(new URL('../src/work.js', import.meta.url).href)};
+    await workQueue({ origin: 'http://jira', comments: async () => ({ comments: [] }),
+      issue: async () => ({ fields: { summary: 'x', issuetype: { name: 'Bug' } } }) }, (s) => s);`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' });
+  const closed = new Promise((r) => { child.on('close', r); });
+  for (let i = 0; i < 100 && !existsSync(join(state, 'jobs/ABC-9/app/started')); i += 1) await new Promise((r) => { setTimeout(r, 100); });
+  child.kill();
+  await closed;
+  assert.deepEqual(readdirSync(join(state, 'queue')), ['ABC-9']);
+
+  fakeClaude('done', 'echo finished > app/a.txt');
+  await workQueue(jira, clean);
+  assert.equal(git(join(repos, 'app'), 'show', 'fix/ABC-9-fix-it-now:a.txt'), 'finished');
+  assert.deepEqual(readdirSync(join(state, 'queue')), []);
 });
