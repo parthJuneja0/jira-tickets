@@ -1,0 +1,9 @@
+[Unit]
+Description=Email the Jira work report
+
+[Service]
+Type=oneshot
+Environment=TZ=Asia/Kolkata
+ExecStart=/usr/bin/env node %h/Documents/Github/jira-tickets/src/cli.js daily-email
+Restart=on-failure
+RestartSec=10min

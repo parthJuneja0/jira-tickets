@@ -47,12 +47,19 @@ class Extension {
     // Runs switch.sh and shows the state it reports, so the switch never claims more than is true.
     _run(command) {
         const id = this._latest = (this._latest ?? 0) + 1;
-        const show = (state, error) => {
+        const show = state => {
             if (!this._item || id !== this._latest)
                 return;
-            if (state === 'on' || state === 'off')
-                this._item.setToggleState(state === 'on');
-            if (error)
+            this._item.label.text = 'Jira Autopilot';
+            this._item.setToggleState(state === 'on');
+        };
+        // A server can be out of reach, so the label says when the state is unknown.
+        const failed = error => {
+            if (!this._item || id !== this._latest)
+                return;
+            this._item.label.text = 'Jira Autopilot (no answer)';
+            this._item.setToggleState(false);
+            if (command !== 'status')
                 Main.notifyError('Jira Autopilot', error);
         };
         try {
@@ -64,15 +71,14 @@ class Extension {
                     if (p.get_successful()) {
                         show(out.trim());
                     } else {
-                        show(null, err.trim() || 'Could not change the setting.');
-                        this._item && this._run('status');
+                        failed(err.trim() || 'Could not change the setting.');
                     }
                 } catch (e) {
-                    show(null, e.message);
+                    failed(e.message);
                 }
             });
         } catch (e) {
-            show('off', e.message);
+            failed(e.message);
         }
     }
 }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Email the Jira work report at 8 AM
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { check } from './check.js';
+import { emailDaily } from './daily.js';
+import { doctor } from './doctor.js';
 import { Jira, assertKey } from './jira.js';
 import { loadState, saveState } from './state.js';
 import { workQueue, workTicket } from './work.js';
@@ -19,6 +21,9 @@ const HELP = `Read (never changes anything)
   mock <KEY>                   Pretend one of your open tickets was just assigned to you
   work <KEY>                   Have Claude fix a ticket on a new local branch now
   work --queued                Same, for every ticket waiting in the queue
+  daily-email [YYYY-MM-DD]     Email the report for the 24 hours from 8 AM that day
+                               (the last finished 24 hours if no date is given)
+  doctor                       Check that everything the project needs is working
   Add --json to list, show or search for machine-readable output.
 
 Edit (shows the change, then you type the ticket key to confirm)
@@ -129,6 +134,14 @@ const commands = {
     const { first, total, fresh } = await check(jira, clean);
     if (first) print(`Remembered ${total} open ticket(s). You will be alerted about new ones.`);
     else print(fresh.length ? `New: ${fresh.map((i) => i.key).join(', ')}` : `Nothing new (${total} open).`);
+  },
+
+  async 'daily-email'(jira, [day]) {
+    print(`Sent: ${await emailDaily(day, jira.origin)}`);
+  },
+
+  async doctor(jira) {
+    if (!(await doctor(jira, print))) process.exitCode = 1;
   },
 
   async mock(jira, [rawKey]) {

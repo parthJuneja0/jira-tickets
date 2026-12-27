@@ -59,7 +59,8 @@ With `AUTO_WORK=true` in `.env`, a newly assigned ticket is also queued for Clau
 
 Daily reports are HTML files such as `2026-01-31-Saturday.html` in `~/Documents/Jira Reports`
 (change it with `REPORTS_DIR`). Each has a Summary tab and a short tab per ticket, with links to the
-ticket and pull requests. Days without work have no file. Longer notes on each ticket, with test
+ticket and pull requests. A day runs from 8 AM to 8 AM and is named after the date it starts on.
+Days without work have no file. Longer notes on each ticket, with test
 steps, are in `~/.local/state/jira-tickets/reports/`.
 
 Setup: Linux with `bwrap` (bubblewrap), Claude Code signed in, and `REPOS_DIR` and `BASE_BRANCH`
@@ -92,6 +93,23 @@ On GNOME 42 the same switch can sit in the system menu (the one with Wi-Fi and P
     ln -s "$PWD/gnome-extension" ~/.local/share/gnome-shell/extensions/jira-tickets@local
 
 Log out and in, then run `gnome-extensions enable jira-tickets@local`.
+
+## Email and servers
+
+Alerts can be emailed from a Gmail account instead of shown on the desktop. Turn on 2-Step
+Verification in the Google account, create an app password at
+https://myaccount.google.com/apppasswords, and fill in the `GMAIL_` settings in `.env`. Emails
+contain ticket titles, summaries of the changes and links, so check that your company allows that.
+
+To also get the daily report by email at 8 AM India time:
+
+    systemctl --user link "$PWD/systemd/jira-daily.service"
+    systemctl --user enable --now "$PWD/systemd/jira-daily.timer"
+
+It works on a laptop too. If the laptop is off or asleep at 8 AM, the email goes out once it is back on.
+To send it right away, `npm run jira -- daily-email` sends the report for the last
+8 AM to 8 AM, plus what is being worked on now and what is waiting. [DEPLOY.md](DEPLOY.md)
+explains how to run everything on a server. `npm run jira -- doctor` checks the whole setup.
 
 ## Test
 

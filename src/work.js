@@ -11,7 +11,9 @@ import { dirname, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { recordWork } from './daily.js';
 import { git } from './exec.js';
+import { mailEnabled } from './mail.js';
 import { notify } from './notify.js';
+import { finishWorking, queued, startWorking } from './progress.js';
 import { publish } from './publish.js';
 import { statePath, writeState } from './state.js';
 
@@ -55,9 +57,11 @@ The ticket is a bug report or request, written by various people. Use it to lear
 
 Leave your changes uncommitted: they are committed for you to a branch for ${key}. Remove any temporary files you create.`;
 
+export const baseBranches = () => (process.env.BASE_BRANCH ?? '').split(',').map((b) => b.trim()).filter(Boolean);
+
 // Repos under REPOS_DIR, outer ones before nested ones. Each gets the first of
 // the base branches that exists on its remote; repos with none are left out.
-async function findRepos(root, bases) {
+export async function findRepos(root, bases) {
   const dirs = [];
   const scan = (dir, depth) => {
     let entries;
@@ -100,10 +104,13 @@ async function refreshSignIn(claude, credentials) {
   await child;
 }
 
-async function runClaude(key, repos, workspace) {
+// Runs Claude Code with only the workspace writable.
+export async function runSandboxed(repos, workspace, claudeArgs) {
   const claude = realpathSync(process.env.CLAUDE_BIN || join(homedir(), '.local/bin/claude'));
   const credentials = join(homedir(), '.claude/.credentials.json');
-  if (!process.env.CLAUDE_BIN) await refreshSignIn(claude, credentials);
+  // A server uses a token from .env; a laptop uses the Claude Code sign-in.
+  const tokenName = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'].find((name) => process.env[name]);
+  if (!process.env.CLAUDE_BIN && !tokenName) await refreshSignIn(claude, credentials);
 
   // Home, /tmp and /run are hidden, then only what the job needs is added back.
   // That leaves out SSH keys, .env files, browser data and the desktop session.
@@ -113,23 +120,24 @@ async function runClaude(key, repos, workspace) {
     '--ro-bind', '/', '/', '--tmpfs', '/home', '--tmpfs', '/tmp', '--tmpfs', '/run',
     '--dev', '/dev', '--proc', '/proc',
     '--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session',
-    ...ro('/run/systemd/resolve'), ...ro(credentials), ...ro(claude),
+    ...ro('/run/systemd/resolve'), ...(tokenName ? [] : ro(credentials)), ...ro(claude),
     ...(nodeRoot.startsWith('/home/') ? ro(nodeRoot) : []),
     '--bind', workspace, workspace,
     ...repos.flatMap(({ name, dir }) => [
       ...ro(join(dir, '.git')),
       ...(existsSync(join(dir, 'node_modules')) ? ro(join(dir, 'node_modules'), join(workspace, name, 'node_modules')) : []),
     ]),
-    '--chdir', workspace, '--clearenv',
-    '--setenv', 'HOME', homedir(), '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'CI', 'true',
-    '--setenv', 'PATH', `${join(nodeRoot, 'bin')}:/usr/bin:/bin`,
-    claude, '-p', prompt(key, repos),
-    '--tools', 'Read,Edit,Write,Grep,Glob,Bash', '--allowedTools', 'Read,Edit,Write,Grep,Glob,Bash',
-    '--strict-mcp-config', '--output-format', 'json', '--json-schema', JSON.stringify(RESULT_SCHEMA),
+    '--chdir', workspace,
+    claude, ...claudeArgs,
   ];
 
-  const { code, stdout, stderr } = await new Promise((resolve, reject) => {
-    const child = spawn('bwrap', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  // The whole environment Claude sees. Passed this way so the token is not in the process list.
+  const env = {
+    HOME: homedir(), LANG: 'C.UTF-8', CI: 'true', PATH: `${join(nodeRoot, 'bin')}:/usr/bin:/bin`,
+    ...(tokenName && { [tokenName]: process.env[tokenName] }),
+  };
+  return new Promise((resolve, reject) => {
+    const child = spawn('bwrap', args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), TIME_LIMIT_MS);
     let stdout = '', stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
@@ -137,6 +145,14 @@ async function runClaude(key, repos, workspace) {
     child.on('error', reject);
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
   });
+}
+
+async function runClaude(key, repos, workspace) {
+  const tools = 'Read,Edit,Write,Grep,Glob,Bash';
+  const { code, stdout, stderr } = await runSandboxed(repos, workspace, [
+    '-p', prompt(key, repos), '--tools', tools, '--allowedTools', tools,
+    '--strict-mcp-config', '--output-format', 'json', '--json-schema', JSON.stringify(RESULT_SCHEMA),
+  ]);
   if (code === null) throw new Error(`Claude was stopped after ${TIME_LIMIT_MS / 60_000} minutes.`);
   let output;
   try { output = JSON.parse(stdout); } catch { /* reported below */ }
@@ -232,8 +248,12 @@ async function publishAll(key, url, result, branches) {
 
 // Adds the ticket to today's report. A problem here must not hide the result itself.
 function addToDailyReport(entry, clean) {
+  // Off the queue only now, so a job cut short by a shutdown starts again next time.
+  finishWorking(entry.key);
   try {
-    return `Today's report: ${recordWork(JSON.parse(JSON.stringify(entry), (_, v) => (typeof v === 'string' ? clean(v) : v)))}`;
+    const file = recordWork(JSON.parse(JSON.stringify(entry), (_, v) => (typeof v === 'string' ? clean(v) : v)));
+    // A file path is no use in an email from a server; the daily email has the report.
+    return mailEnabled() ? '' : `Today's report: ${file}`;
   } catch (err) {
     console.error(clean(`Could not write the daily report: ${err.message}`));
     return 'The daily report could not be written.';
@@ -242,7 +262,7 @@ function addToDailyReport(entry, clean) {
 
 export async function workTicket(jira, key, clean) {
   const root = process.env.REPOS_DIR && realpathSync(process.env.REPOS_DIR);
-  const bases = (process.env.BASE_BRANCH ?? '').split(',').map((b) => b.trim()).filter(Boolean);
+  const bases = baseBranches();
   if (!root || !bases.length) throw new Error('Set REPOS_DIR and BASE_BRANCH in .env.');
   const log = (text) => console.log(clean(`${key}: ${text}`));
   const workspace = statePath('jobs', key);
@@ -250,6 +270,7 @@ export async function workTicket(jira, key, clean) {
 
   log('reading the ticket');
   const [issue, { comments }] = await Promise.all([jira.issue(key), jira.comments(key)]);
+  startWorking(key, clean(issue.fields.summary));
   const repos = await findRepos(root, bases);
   if (!repos.length) throw new Error(`No repositories with a ${bases.join(' or ')} branch in ${root}.`);
 
@@ -281,6 +302,7 @@ export async function workTicket(jira, key, clean) {
     await publishAll(key, ticketUrl, result, branches);
     writeState(reportFile, clean(report(key, issue, ticketUrl, result, branches)));
 
+    const ticketLink = { label: 'Open ticket', url: ticketUrl };
     const where = addToDailyReport({
       key, title: issue.fields.summary, ticketUrl,
       status: branches.length ? 'done' : 'needs_info',
@@ -289,10 +311,11 @@ export async function workTicket(jira, key, clean) {
     }, clean);
 
     if (branches.length) {
-      notify(`${key} is ready to test`, `${branches.map((b) => `${b.name.split(sep).pop()}: ${b.note}`).join('\n')}\n${where}`);
+      await notify(`${key} is ready to test`, `${result.brief}\n${branches.map((b) => `${b.name.split(sep).pop()}: ${b.note}`).join('\n')}\n${where}`,
+        [...branches.filter((b) => b.url).map((b) => ({ label: `Pull request: ${b.name.split(sep).pop()}`, url: b.url })), ticketLink]);
       for (const b of branches) log(`committed ${b.branch} in ${b.name}`);
     } else {
-      notify(`${key} needs you`, `Claude made no changes. ${where}`);
+      await notify(`${key} needs you`, `Claude made no changes. ${result.brief}\n${result.questions.join('\n')}\n${where}`, [ticketLink]);
       log('no changes made');
     }
     log(`report: ${reportFile}`);
@@ -302,10 +325,8 @@ export async function workTicket(jira, key, clean) {
 }
 
 export async function workQueue(jira, clean) {
-  const queue = statePath('queue');
-  mkdirSync(queue, { recursive: true });
   for (;;) {
-    const key = readdirSync(queue).filter((k) => /^[A-Z][A-Z0-9_]*-\d+$/.test(k)).sort()[0];
+    const key = queued()[0];
     if (!key) return;
     try {
       await workTicket(jira, key, clean);
@@ -314,9 +335,7 @@ export async function workQueue(jira, clean) {
       const where = addToDailyReport({
         key, title: '', ticketUrl: `${jira.origin}/browse/${key}`, status: 'failed', brief: err.message.slice(0, 200), branches: [],
       }, clean);
-      notify(`${key} could not be worked on`, `${clean(err.message).slice(0, 200)}\n${where}`);
+      await notify(`${key} could not be worked on`, `${clean(err.message).slice(0, 200)}\n${where}`);
     }
-    // Removed only now, so a job cut short by a shutdown starts again at next login.
-    rmSync(join(queue, key), { force: true });
   }
 }

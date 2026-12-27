@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
+import { recordWork } from '../src/daily.js';
+import { progress } from '../src/progress.js';
 import { workQueue, workTicket } from '../src/work.js';
 
 const clean = (s) => s;
@@ -50,7 +52,7 @@ before(() => {
   mkdirSync(repos);
   Object.assign(process.env, {
     GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), XDG_STATE_HOME: join(dir, 'state'), CLAUDE_BIN: join(dir, 'claude'),
-    REPOS_DIR: repos, REPORTS_DIR: join(dir, 'daily'), BASE_BRANCH: 'release, main', PATH: `${dir}:${process.env.PATH}`, SECRET_TOKEN: 'leak',
+    REPOS_DIR: repos, REPORTS_DIR: join(dir, 'daily'), BASE_BRANCH: 'release, main', PATH: `${dir}:${process.env.PATH}`, SECRET_TOKEN: 'leak', CLAUDE_CODE_OAUTH_TOKEN: 'claude-token',
   });
   writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\nname = T\nemail = t@example.com\n');
   script(join(dir, 'notify-send'), `#!/bin/sh\necho "$@" >> "${dir}/alerts"\n`);
@@ -79,7 +81,7 @@ test('commits each changed repo to a new branch from the latest base, leaving my
   }
   assert.equal(git(join(repos, 'other'), 'branch', '--list', 'fix/*'), '');
   assert.equal(readFileSync(join(repos, 'app/a.txt'), 'utf8'), 'my unfinished work\n');
-  assert.match(alerts(), /ABC-1 is ready to test app: Local only[\s\S]*Today's report: .*\.html/);
+  assert.match(alerts(), /ABC-1 is ready to test[\s\S]*app: Local only[\s\S]*Today's report: .*\.html/);
   assert.match(readFileSync(join(state, 'reports/ABC-1.md'), 'utf8'), /git switch fix\/ABC-1-fix-it-now/);
 });
 
@@ -100,11 +102,12 @@ test('an unclear ticket creates no branch, even if files were changed', async ()
 
 test('the sandbox hides secrets and blocks writes outside the workspace', async () => {
   fakeClaude('done', `{
-    ls -A "$HOME"; cat "$HOME/.ssh/"* "${repos}/app/.env"; echo "env:$SECRET_TOKEN"
+    ls -A "$HOME"; cat "$HOME/.ssh/"* "${repos}/app/.env"; echo "env:$SECRET_TOKEN"; echo "signin:$CLAUDE_CODE_OAUTH_TOKEN"
     touch "${repos}/app/.git/hacked" /usr/hacked && echo WROTE
   } > app/seen.txt 2>/dev/null || true`);
   await workTicket(jira, 'ABC-3', clean);
   const seen = git(join(repos, 'app'), 'show', 'fix/ABC-3-fix-it-now:seen.txt');
+  assert.match(seen, /signin:claude-token/);
   assert.ok(!/\.ssh|SECRET|leak|WROTE/.test(seen), seen);
   assert.ok(!existsSync(join(repos, 'app/.git/hacked')));
 });
@@ -154,6 +157,35 @@ test('the daily report has one file per day, a tab per ticket, and escapes ticke
   for (const key of ['Summary', 'ABC-1', 'ABC-2', 'ABC-4', 'ABC-8']) assert.match(html, new RegExp(`<nav>.*>${key}</a>`));
   assert.match(html, /Which one\?/);
   assert.ok(!html.includes('<b>broken'));
+});
+
+test('a report runs from 8 AM to 8 AM', () => {
+  const old = process.env.REPORTS_DIR;
+  process.env.REPORTS_DIR = join(dir, 'edges');
+  try {
+    const at = (...time) => recordWork({ key: 'ABC-1', status: 'done', branches: [{ repo: 'app', branch: 'b' }] }, new Date(2026, 0, ...time)).split('/').pop();
+    assert.equal(at(30, 8, 0), '2026-01-30-Friday.html');
+    assert.equal(at(31, 7, 59), '2026-01-30-Friday.html');
+    assert.equal(at(31, 8, 0), '2026-01-31-Saturday.html');
+    assert.equal(at(1, 2, 0), '2025-12-31-Wednesday.html');
+  } finally {
+    process.env.REPORTS_DIR = old;
+  }
+});
+
+test('a ticket shows as being worked on only while it is', async () => {
+  mkdirSync(join(state, 'queue'), { recursive: true });
+  writeFileSync(join(state, 'queue/ABC-30'), 'Broken');
+  let during;
+  const watched = { ...jira, comments: async () => ({ comments: [] }), issue: async () => {
+    setImmediate(() => { during = progress(); });
+    return jira.issue();
+  } };
+  fakeClaude('needs_info', '');
+  await workQueue(watched, clean);
+  assert.deepEqual(during.working.map((w) => [w.key, w.title]), [['ABC-30', 'Broken']]);
+  assert.deepEqual(during.waiting, []);
+  assert.deepEqual(progress(), { working: [], waiting: [] });
 });
 
 test('a successful retry replaces the failed attempt', async () => {

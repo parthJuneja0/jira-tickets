@@ -2,7 +2,16 @@
 # Turns the whole project on or off. The choice survives a restart.
 # Usage: switch.sh on|off|status
 set -eu
-units=$(dirname "$(readlink -f "$0")")/systemd
+home=$(dirname "$(readlink -f "$0")")
+units=$home/systemd
+
+# With JIRA_SERVER in .env, the switch controls the project on that server.
+server=$(sed -n 's/^JIRA_SERVER=//p' "$home/.env" 2>/dev/null | tail -n 1)
+if [ -n "$server" ]; then
+  case "$server" in -*) echo "JIRA_SERVER is not valid" >&2; exit 2 ;; esac
+  case "${1:-}" in on|off|status) ;; *) echo "Usage: $0 on|off|status" >&2; exit 2 ;; esac
+  exec ssh -o BatchMode=yes -o ConnectTimeout=5 "$server" "Documents/Github/jira-tickets/switch.sh $1"
+fi
 
 case "${1:-}" in
   on)
